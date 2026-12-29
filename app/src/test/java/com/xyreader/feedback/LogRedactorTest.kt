@@ -94,6 +94,10 @@ class LogRedactorTest {
         assertRedacted("refreshToken=***", "refreshToken=abc123")
         assertRedacted("X-Api-Key: ***", "X-Api-Key: KEY123")
         assertRedacted("API-KEY=***", "API-KEY=KEY123")
+        assertRedacted("user_key=***", "user_key=value123")
+        assertRedacted("user-key: ***", "user-key: value123")
+        assertRedacted("userKey=***", "userKey=value123")
+        assertRedacted("X-User-Key: ***", "X-User-Key: SECRET123")
     }
 
     @Test fun nonSensitiveKeysAreKept() {

@@ -16,6 +16,8 @@ routes = [{ pattern = "xylog.terry12.ccwu.cc", custom_domain = true }]
 # 应用标识 → 日志仓库（owner/repo）。一个 Worker 可以同时服务多个应用：往这里加映射即可，
 # 例如 '{"xy-reader":"TerryYu12/xy-reader-feedback","lite-music":"TerryYu12/lite-music-feedback"}'。
 APPS = '{"xy-reader":"TerryYu12/xy-reader-feedback"}'
+# 应用标识 → 公开代码仓库（owner/repo），用于 GET /latest 转发 GitHub Releases 最新正式版信息。
+RELEASE_REPOS = '{"xy-reader":"TerryYu12/XY-Reader"}'
 # 可选：每日（UTC）全局上传上限，需同时绑定下面的 KV「QUOTA」才生效
 # DAILY_QUOTA = "200"
 

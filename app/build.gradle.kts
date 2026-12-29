@@ -33,6 +33,7 @@ android {
         // BUG 反馈上传端点（infra/log-relay 部署的中转 Worker）。全工程只在这里定义一次，
         // 客户端经 BuildConfig.FEEDBACK_ENDPOINT 读取；Worker 部署后若域名与此不同，只需改这一行。
         buildConfigField("String", "FEEDBACK_ENDPOINT", "\"https://xylog.terry12.ccwu.cc/upload\"")
+        buildConfigField("String", "UPDATE_RELAY_ENDPOINT", "\"https://xylog.terry12.ccwu.cc/latest?app=xy-reader\"")
     }
 
     signingConfigs {
@@ -91,6 +92,7 @@ if (findProject(":optional-source") != null) {
 }
 
 dependencies {
+    implementation(project(":external-source-api"))
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")

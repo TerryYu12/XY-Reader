@@ -3,6 +3,7 @@ package com.xyreader.feedback
 import android.content.Context
 import android.util.Log
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -27,11 +28,14 @@ object AppLog {
     private var engine: AppLogFile = AppLogFile(dir = null)
 
     private val crashHandlerInstalled = AtomicBoolean(false)
+    private val lastCrashLock = Any()
+    private var lastCrashRef: WeakReference<Throwable>? = null
 
     /** 初始化：日志落到 `cacheDir/logs/`，并安装未捕获异常处理器（只装一次）。可重复调用。 */
     fun init(context: Context) {
         val cacheDir = (context.applicationContext ?: context).cacheDir ?: return
         engine = AppLogFile(dir = File(cacheDir, LOG_DIR_NAME))
+        synchronized(lastCrashLock) { lastCrashRef = null }
         installCrashHandler()
     }
 
@@ -82,17 +86,35 @@ object AppLog {
         if (!crashHandlerInstalled.compareAndSet(false, true)) return
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            handleUncaughtException(thread, throwable, previous)
+        }
+    }
+
+    internal fun handleUncaughtException(
+        thread: Thread,
+        throwable: Throwable,
+        previous: Thread.UncaughtExceptionHandler?,
+    ) {
+        val shouldRecord = synchronized(lastCrashLock) {
+            if (lastCrashRef?.get() === throwable) {
+                false
+            } else {
+                lastCrashRef = WeakReference(throwable)
+                true
+            }
+        }
+        if (shouldRecord) {
             try {
                 engine.appendCrash(thread.name, throwable)
             } catch (_: Exception) {
                 // 写崩溃日志失败也要继续走原处理器
             }
-            if (previous != null) {
-                previous.uncaughtException(thread, throwable)
-            } else {
-                System.err.print("Exception in thread \"${thread.name}\" ")
-                throwable.printStackTrace()
-            }
+        }
+        if (previous != null) {
+            previous.uncaughtException(thread, throwable)
+        } else {
+            System.err.print("Exception in thread \"${thread.name}\" ")
+            throwable.printStackTrace()
         }
     }
 }

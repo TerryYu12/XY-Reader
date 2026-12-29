@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.xyreader.BuildConfig
 import com.xyreader.feedback.AppLog
 import java.io.File
 import java.io.IOException
@@ -43,10 +44,10 @@ const val UPDATE_FILE_PROVIDER_AUTHORITY = "com.xyreader.fileprovider"
 /** APK 的 MIME 类型：安装器 Intent 必须带，否则部分 ROM 无法解析 */
 private const val APK_MIME = "application/vnd.android.package-archive"
 
-/** 检查更新客户端：单次调用超时 10s（含连接/读取/整通调用） */
+/** 检查更新客户端：连接/读取 8s、整通调用 10s */
 private val UPDATE_API_CLIENT: OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(10, TimeUnit.SECONDS)
-    .readTimeout(10, TimeUnit.SECONDS)
+    .connectTimeout(8, TimeUnit.SECONDS)
+    .readTimeout(8, TimeUnit.SECONDS)
     .callTimeout(10, TimeUnit.SECONDS)
     .build()
 
@@ -73,38 +74,61 @@ data class UpdateInfo(
 )
 
 /**
- * 查询最新版本。
+ * 查询最新版本（优先走中转端点，失败时回退 GitHub Releases 直连）。
  *
  * @return [Result.success] 里：非 null = 有比 [currentVersion] 更新的正式版；null = 已是最新
  *         （含「latest 恰好是预发布/草稿」的情况，此时按无更新处理）。
  *         [Result.failure] = 网络 / HTTP / 解析任一环节失败。
  */
 suspend fun checkForUpdate(currentVersion: String): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
-    try {
-        val request = Request.Builder()
-            .url(LATEST_RELEASE_URL)
-            .header("User-Agent", UPDATE_USER_AGENT)
-            .header("Accept", "application/vnd.github+json")
-            .build()
-        UPDATE_API_CLIENT.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                // 404（仓库无 release 或改名）/ 403（限流）等统一按失败处理：上层静默
-                throw IOException("GitHub Releases 请求失败：HTTP ${response.code}")
-            }
-            val body = response.body?.string().orEmpty()
+    val endpoints = listOf(BuildConfig.UPDATE_RELAY_ENDPOINT, LATEST_RELEASE_URL)
+        .filter { it.isNotBlank() }
+        .distinct()
+    checkForUpdateFromEndpoints(currentVersion, endpoints, ::fetchReleaseJson)
+}
+
+internal suspend fun checkForUpdateFromEndpoints(
+    currentVersion: String,
+    endpoints: List<String>,
+    fetchBody: (String) -> String,
+): Result<UpdateInfo?> {
+    if (endpoints.isEmpty()) {
+        return Result.failure(IOException("未配置更新检查地址"))
+    }
+    var lastError: Exception? = null
+    for (endpoint in endpoints) {
+        try {
+            val body = fetchBody(endpoint)
             val info = parseLatestRelease(body)
             val update = when {
                 info == null -> null
                 isNewer(info.version, currentVersion) -> info
                 else -> null
             }
-            Result.success(update)
+            return Result.success(update)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            lastError = e
         }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        AppLog.w(TAG, "检查更新失败", e)
-        Result.failure(e)
+    }
+    val failure = lastError ?: IOException("检查更新失败")
+    AppLog.w(TAG, "检查更新失败", failure)
+    return Result.failure(failure)
+}
+
+private fun fetchReleaseJson(url: String): String {
+    val request = Request.Builder()
+        .url(url)
+        .header("User-Agent", UPDATE_USER_AGENT)
+        .header("Accept", "application/vnd.github+json")
+        .build()
+    UPDATE_API_CLIENT.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) {
+            // 404（仓库无 release 或改名）/ 403（限流）等统一按失败处理：上层静默
+            throw IOException("更新检查请求失败：HTTP ${response.code}")
+        }
+        return response.body?.string().orEmpty()
     }
 }
 

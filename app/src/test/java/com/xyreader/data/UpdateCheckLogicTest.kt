@@ -142,4 +142,54 @@ class UpdateCheckLogicTest {
     @Test fun unknownDownloadSizeCanUseMeasuredContentLength() {
         validateDownloadSizes(expectedAssetSize = 0, contentLength = 11, downloadedBytes = 11)
     }
+
+    // ---- checkForUpdateFromEndpoints：多端点回退 ----
+
+    @Test fun primaryEndpointSuccessDoesNotCallSecondary() = kotlinx.coroutines.runBlocking {
+        val called = mutableListOf<String>()
+        val result = checkForUpdateFromEndpoints(
+            currentVersion = "0.5.0",
+            endpoints = listOf("https://relay.example/latest", "https://api.example/latest"),
+        ) { url ->
+            called += url
+            normalRelease
+        }
+        assertTrue(result.isSuccess)
+        assertEquals("0.5.1", result.getOrNull()?.version)
+        assertEquals(listOf("https://relay.example/latest"), called)
+    }
+
+    @Test fun primaryFailureFallsBackToSecondary() = kotlinx.coroutines.runBlocking {
+        val failures = listOf<() -> String>(
+            { throw java.io.IOException("HTTP 502") },
+            { "not valid json" },
+        )
+        for (fail in failures) {
+            val called = mutableListOf<String>()
+            val result = checkForUpdateFromEndpoints(
+                currentVersion = "0.5.0",
+                endpoints = listOf("https://relay.example/latest", "https://api.example/latest"),
+            ) { url ->
+                called += url
+                if (url.contains("relay")) fail() else normalRelease
+            }
+            assertTrue(result.isSuccess)
+            assertEquals("0.5.1", result.getOrNull()?.version)
+            assertEquals(listOf("https://relay.example/latest", "https://api.example/latest"), called)
+        }
+    }
+
+    @Test fun allEndpointsFailingReturnsFailure() = kotlinx.coroutines.runBlocking {
+        val called = mutableListOf<String>()
+        val result = checkForUpdateFromEndpoints(
+            currentVersion = "0.5.0",
+            endpoints = listOf("https://relay.example/latest", "https://api.example/latest"),
+        ) { url ->
+            called += url
+            throw java.io.IOException("network error for $url")
+        }
+        assertTrue(result.isFailure)
+        assertEquals(listOf("https://relay.example/latest", "https://api.example/latest"), called)
+        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("api.example"))
+    }
 }
