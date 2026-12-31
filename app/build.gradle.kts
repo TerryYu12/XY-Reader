@@ -16,7 +16,7 @@ val keystoreProperties = Properties().apply {
 }
 
 /** 应用发布版本号：defaultConfig 与交付命名脚本（XY-READER-<版本>.apk）共用这一处 */
-val appVersionName = "0.6.6"
+val appVersionName = "0.6.7"
 
 android {
     namespace = "com.xyreader"
@@ -26,7 +26,7 @@ android {
         applicationId = "com.xyreader"
         minSdk = 26
         targetSdk = 34
-        versionCode = 40
+        versionCode = 41
         versionName = appVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
