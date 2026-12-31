@@ -11,9 +11,9 @@ package com.xyreader.feedback
  * 1. `Authorization:` / `Cookie:`（含 `Set-Cookie:`、`Proxy-Authorization:`）头：冒号之后整行遮蔽为 `***`；
  * 2. `Bearer xxx` → `Bearer ***`，`Basic xxx` → `Basic ***`；
  * 3. 键值形式 `key=value` / `key: value` / JSON `"key":"value"`（键不区分大小写）：
- *    password / passwd / pwd / token / secret / api_key / apikey / authorization / cookie 的值 → `***`。
+ *    password / passwd / pwd / token / secret / api_key / apikey / user_key / userkey / authorization / cookie 的值 → `***`。
  *    键按「以敏感词结尾」匹配，所以 access_token、refresh_token、id_token、client_secret、
- *    clientSecret、X-Api-Key 等也在其内；带引号的值保留引号形态；
+ *    clientSecret、X-Api-Key、X-User-Key 等也在其内；带引号的值保留引号形态；
  * 4. Google 令牌形态：`ya29.`（访问令牌）、`1//`（刷新令牌）、`GOCSPX-`（客户端密钥）→ 保留前缀 + `***`；
  * 5. URL（任意 `scheme://`，如 http / https / webdav / content）：去掉 userinfo（`user:pass@`）、
  *    去掉 query 与 fragment，path 截到 [MAX_URL_PATH_CHARS] 个字符（超出加 `…`）；
@@ -63,7 +63,7 @@ object LogRedactor {
      * java.util.regex 对「组的重复」是递归实现，转义个数不设上限会让超长的值触发 StackOverflowError。
      */
     private val KEY_VALUE = Regex(
-        """(?i)(password|passwd|pwd|token|secret|api[_-]?key|authorization|cookie)""" +
+        """(?i)(password|passwd|pwd|token|secret|api[_-]?key|user[_-]?key|authorization|cookie)""" +
             """(\\?["']?[ \t]*[:=][ \t]*)""" +
             """(\\"[^\\\r\n]*(?:\\[^"\r\n][^\\\r\n]*){0,$MAX_ESCAPES_IN_VALUE}(?:\\"|[^\r\n]*)""" +
             """|"[^"\\\r\n]*(?:\\[^\r\n][^"\\\r\n]*){0,$MAX_ESCAPES_IN_VALUE}[^"\r\n]*"?""" +

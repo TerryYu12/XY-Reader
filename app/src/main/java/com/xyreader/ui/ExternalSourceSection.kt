@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -32,10 +35,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.xyreader.booksource.ExternalSearchItem
 import com.xyreader.booksource.ExternalSourceProvider
 import com.xyreader.booksource.ExternalSourceRegistry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -105,6 +110,7 @@ fun ExternalSourcesSection() {
 private fun ExternalSearchDialog(provider: ExternalSourceProvider, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val session = remember(provider) { provider.createSession() }
     var query by rememberSaveable { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -117,17 +123,18 @@ private fun ExternalSearchDialog(provider: ExternalSourceProvider, onDismiss: ()
         scope.launch {
             loading = true
             error = null
-            runCatching { withContext(Dispatchers.IO) { provider.createSession().search(keyword, 10) } }
-                .onSuccess {
-                    results = it
-                    searched = true
-                }
-                .onFailure {
-                    results = emptyList()
-                    searched = true
-                    error = it.message ?: "搜索失败"
-                }
-            loading = false
+            try {
+                results = withContext(Dispatchers.IO) { session.search(keyword, 20) }
+                searched = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                results = emptyList()
+                searched = true
+                error = e.message ?: "搜索失败"
+            } finally {
+                loading = false
+            }
         }
     }
 
@@ -141,6 +148,8 @@ private fun ExternalSearchDialog(provider: ExternalSourceProvider, onDismiss: ()
                     onValueChange = { query = it },
                     label = { Text("书名 / 作者") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { runSearch() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(6.dp))
@@ -148,7 +157,7 @@ private fun ExternalSearchDialog(provider: ExternalSourceProvider, onDismiss: ()
                     TextButton(onClick = { runSearch() }, enabled = !loading) {
                         Text(if (loading) "搜索中" else "搜索")
                     }
-                    if (loading) CircularProgressIndicator(modifier = Modifier.height(18.dp).fillMaxWidth(0.08f))
+                    if (loading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                 }
                 error?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
@@ -161,7 +170,7 @@ private fun ExternalSearchDialog(provider: ExternalSourceProvider, onDismiss: ()
                     )
                 }
                 LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                    items(results, key = { it.externalUrl + it.title }) { item ->
+                    itemsIndexed(results, key = { index, item -> "$index\u0000${item.externalUrl}\u0000${item.title}" }) { _, item ->
                         Surface(
                             onClick = {
                                 // 下载/详情交给浏览器：应用不代存凭据、不代登录
@@ -178,6 +187,7 @@ private fun ExternalSearchDialog(provider: ExternalSourceProvider, onDismiss: ()
                                 val meta = listOfNotNull(
                                     item.author,
                                     item.format?.uppercase(),
+                                    item.language?.takeIf { it.isNotBlank() },
                                     item.sizeBytes?.let { size ->
                                         if (size >= 1024 * 1024) "%.1f MB".format(size / 1024.0 / 1024.0) else "${size / 1024} KB"
                                     },

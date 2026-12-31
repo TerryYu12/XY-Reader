@@ -46,12 +46,20 @@ Android 客户端                    本 Worker                         私有 G
 | `invalid_version` / `invalid_platform` | 400 | 不是非空字符串（长度上限 64 / 32） |
 | `note_too_long` | 400 | 问题描述超过 2000 字符 |
 | `invalid_log` | 400 | `log` 缺失或为空 |
-| `not_found` | 404 | 只接受 `POST /upload` |
+| `not_found` | 404 | 仅支持 `POST /upload` 与 `GET /latest`（且配置了 `RELEASE_REPOS`） |
 | `log_too_large` | 413 | 日志超过 3MB（UTF-8 字节数） |
 | `rate_limited` | 429 | 同一 IP 提交太频繁 |
 | `daily_quota_exceeded` | 429 | 触达每日全局上限 |
 | `github_upload_failed` | 502 | 写日志文件失败（不回传 GitHub 的原始响应，细节只在 Worker 日志里） |
+| `github_release_fetch_failed` | 502 | `GET /latest` 拉取 GitHub Releases 最新信息失败 |
 | `internal_error` | 502 | 未捕获异常（含部署配置错误，如未设置 `GITHUB_TOKEN`） |
+
+`GET /latest?app=xy-reader`（可选中转接口）：根据 `wrangler.toml` 中 `[vars] RELEASE_REPOS`
+（应用标识 → 公开仓库 `owner/repo` 的 JSON 映射）匿名拉取对应仓库的 GitHub Releases `releases/latest`
+元数据，仅返回客户端更新器需要的白名单字段（`tag_name`、`name`、`prerelease`、`draft`、`body`、
+`html_url`、`assets`），不携带 `GITHUB_TOKEN`，成功响应带 `Cache-Control: public, max-age=300`
+并写入边缘缓存。`RELEASE_REPOS` 未配置或为空时返回 `404 not_found`；`app` 缺失时默认 `xy-reader`，
+未登记时返回 `400 invalid_app`。
 
 `OPTIONS` 返回 `204` 与 CORS 头；所有响应都带 `Access-Control-Allow-Origin: *`。
 

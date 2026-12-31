@@ -114,6 +114,7 @@ function memoryKv({ failGet = false } = {}) {
 
 function assertCors(res) {
   assert.equal(res.headers.get('access-control-allow-origin'), '*');
+  assert.match(res.headers.get('access-control-allow-methods'), /GET/);
   assert.match(res.headers.get('access-control-allow-methods'), /POST/);
   assert.match(res.headers.get('access-control-allow-methods'), /OPTIONS/);
   assert.match(res.headers.get('access-control-allow-headers'), /Content-Type/i);
@@ -146,9 +147,12 @@ describe('CORS 与路由', () => {
     assert.equal(res.status, 204);
   });
 
-  test('只接受 POST /upload，其余 404 not_found', async () => {
+  test('只接受 POST /upload 与 GET /latest，其余 404 not_found', async () => {
     const cases = [
       { method: 'GET', path: '/upload' },
+      { method: 'POST', path: '/latest' },
+      { method: 'PUT', path: '/latest' },
+      { method: 'DELETE', path: '/latest' },
       { method: 'POST', path: '/' },
       { method: 'POST', path: '/upload/extra' },
       { method: 'POST', path: '/other' },
@@ -716,6 +720,10 @@ const REDACTION_VECTORS = [
   ['refreshToken=abc123', 'refreshToken=***'],
   ['X-Api-Key: KEY123', 'X-Api-Key: ***'],
   ['API-KEY=KEY123', 'API-KEY=***'],
+  ['user_key=value123', 'user_key=***'],
+  ['user-key: value123', 'user-key: ***'],
+  ['userKey=value123', 'userKey=***'],
+  ['X-User-Key: SECRET123', 'X-User-Key: ***'],
   ['tokenType=Bearer', 'tokenType=Bearer'],
   ['key: value', 'key: value'],
   ['secretary=alice', 'secretary=alice'],
@@ -874,5 +882,193 @@ describe('脱敏（与客户端 LogRedactor 等价）', () => {
     const elapsed = performance.now() - start;
     assert.equal(res.status, 200);
     assert.ok(elapsed < 15_000, `耗时 ${elapsed.toFixed(0)}ms`);
+  });
+});
+
+// ───────────────────────────── GET /latest（更新检查中转） ─────────────────────────────
+
+describe('GET /latest', () => {
+  const RELEASE_REPOS = JSON.stringify({
+    'xy-reader': 'TerryYu12/XY-Reader',
+    'second-app': 'TerryYu12/second-app',
+  });
+
+  function mockReleaseFetch(handler) {
+    githubCalls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const call = {
+        url: String(url),
+        method: init.method ?? 'GET',
+        headers: init.headers ?? {},
+        cf: init.cf ?? null,
+      };
+      githubCalls.push(call);
+      return handler(call);
+    };
+  }
+
+  function latestRequest(path = '/latest', method = 'GET') {
+    return new Request(`https://xylog.example.com${path}`, { method });
+  }
+
+  test('成功返回白名单字段、缓存头，且不向 GitHub 发送 Authorization', async () => {
+    mockReleaseFetch(() =>
+      new Response(
+        JSON.stringify({
+          id: 999,
+          author: { login: 'someone' },
+          tag_name: 'v0.6.7',
+          name: 'XY-READER 0.6.7',
+          prerelease: false,
+          draft: false,
+          body: '更新说明',
+          html_url: 'https://github.com/TerryYu12/XY-Reader/releases/tag/v0.6.7',
+          tarball_url: 'https://example.com/should-be-stripped',
+          assets: [
+            {
+              id: 1,
+              uploader: { login: 'bot' },
+              name: 'XY-READER-0.6.7.apk',
+              browser_download_url: 'https://github.com/TerryYu12/XY-Reader/releases/download/v0.6.7/XY-READER-0.6.7.apk',
+              size: 123456,
+              download_count: 42,
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    const { res, json } = await invoke(
+      latestRequest('/latest?app=xy-reader'),
+      baseEnv({ RELEASE_REPOS }),
+    );
+    assert.equal(res.status, 200);
+    assertCors(res);
+    assert.equal(res.headers.get('cache-control'), 'public, max-age=300');
+    assert.deepEqual(Object.keys(json).sort(), [
+      'assets',
+      'body',
+      'draft',
+      'html_url',
+      'name',
+      'prerelease',
+      'tag_name',
+    ]);
+    assert.deepEqual(json, {
+      tag_name: 'v0.6.7',
+      name: 'XY-READER 0.6.7',
+      prerelease: false,
+      draft: false,
+      body: '更新说明',
+      html_url: 'https://github.com/TerryYu12/XY-Reader/releases/tag/v0.6.7',
+      assets: [
+        {
+          name: 'XY-READER-0.6.7.apk',
+          browser_download_url: 'https://github.com/TerryYu12/XY-Reader/releases/download/v0.6.7/XY-READER-0.6.7.apk',
+          size: 123456,
+        },
+      ],
+    });
+    assert.equal(githubCalls.length, 1);
+    assert.equal(githubCalls[0].url, 'https://api.github.com/repos/TerryYu12/XY-Reader/releases/latest');
+    assert.equal(githubCalls[0].method, 'GET');
+    assert.equal(githubCalls[0].headers.Authorization, undefined);
+    assert.equal(githubCalls[0].headers.authorization, undefined);
+    assert.equal(githubCalls[0].headers.Accept, 'application/vnd.github+json');
+    assert.equal(githubCalls[0].headers['User-Agent'], 'xy-reader-log-relay');
+    assert.deepEqual(githubCalls[0].cf, { cacheTtl: 300, cacheEverything: true });
+  });
+
+  test('缺省 app 使用 xy-reader；支持 RELEASE_REPOS 中的第二个应用', async () => {
+    mockReleaseFetch(() =>
+      new Response(JSON.stringify({ tag_name: 'v1.0.0', html_url: 'https://example.com/r' }), { status: 200 }),
+    );
+    const defaultRes = await invoke(latestRequest('/latest'), baseEnv({ RELEASE_REPOS }));
+    assert.equal(defaultRes.res.status, 200);
+    assert.equal(githubCalls[0].url, 'https://api.github.com/repos/TerryYu12/XY-Reader/releases/latest');
+
+    const secondRes = await invoke(latestRequest('/latest?app=second-app'), baseEnv({ RELEASE_REPOS }));
+    assert.equal(secondRes.res.status, 200);
+    assert.equal(githubCalls[1].url, 'https://api.github.com/repos/TerryYu12/second-app/releases/latest');
+  });
+
+  test('未登记的 app 或原型链键 → 400 invalid_app', async () => {
+    mockReleaseFetch(() => {
+      throw new Error('不应请求 GitHub');
+    });
+    for (const app of ['unknown', 'constructor', '__proto__', 'toString']) {
+      const { res, json } = await invoke(
+        latestRequest(`/latest?app=${encodeURIComponent(app)}`),
+        baseEnv({ RELEASE_REPOS }),
+      );
+      assert.equal(res.status, 400, app);
+      assert.deepEqual(json, { ok: false, error: 'invalid_app' });
+      assertCors(res);
+    }
+    assert.equal(githubCalls.length, 0);
+  });
+
+  test('RELEASE_REPOS 缺失、为空或非法 JSON → 404 not_found', async () => {
+    mockReleaseFetch(() => {
+      throw new Error('不应请求 GitHub');
+    });
+    for (const env of [
+      baseEnv(),
+      baseEnv({ RELEASE_REPOS: '{}' }),
+      baseEnv({ RELEASE_REPOS: '{bad' }),
+      baseEnv({ RELEASE_REPOS: '[]' }),
+    ]) {
+      const { res, json } = await invoke(latestRequest('/latest?app=xy-reader'), env);
+      assert.equal(res.status, 404);
+      assert.deepEqual(json, { ok: false, error: 'not_found' });
+    }
+    assert.equal(githubCalls.length, 0);
+  });
+
+  test('非 GET /latest → 404 not_found', async () => {
+    mockReleaseFetch(() => {
+      throw new Error('不应请求 GitHub');
+    });
+    for (const method of ['POST', 'PUT', 'DELETE']) {
+      const { res, json } = await invoke(
+        latestRequest('/latest?app=xy-reader', method),
+        baseEnv({ RELEASE_REPOS }),
+      );
+      assert.equal(res.status, 404, method);
+      assert.deepEqual(json, { ok: false, error: 'not_found' });
+    }
+    assert.equal(githubCalls.length, 0);
+  });
+
+  test('上游 HTTP 500 或网络异常 → 502 github_release_fetch_failed 且 Cache-Control: no-store', async () => {
+    mockReleaseFetch(() => new Response('upstream error', { status: 500 }));
+    const errHttp = await invoke(latestRequest('/latest?app=xy-reader'), baseEnv({ RELEASE_REPOS }));
+    assert.equal(errHttp.res.status, 502);
+    assert.deepEqual(errHttp.json, { ok: false, error: 'github_release_fetch_failed' });
+    assert.equal(errHttp.res.headers.get('cache-control'), 'no-store');
+    assertCors(errHttp.res);
+
+    mockReleaseFetch(() => {
+      throw new TypeError('network down');
+    });
+    const errNet = await invoke(latestRequest('/latest?app=xy-reader'), baseEnv({ RELEASE_REPOS }));
+    assert.equal(errNet.res.status, 502);
+    assert.deepEqual(errNet.json, { ok: false, error: 'github_release_fetch_failed' });
+    assert.equal(errNet.res.headers.get('cache-control'), 'no-store');
+    assertCors(errNet.res);
+  });
+
+  test('RELEASE_REPOS 中的仓库格式无效 → 502 internal_error', async () => {
+    mockReleaseFetch(() => {
+      throw new Error('不应请求 GitHub');
+    });
+    const { res, json } = await invoke(
+      latestRequest('/latest?app=xy-reader'),
+      baseEnv({ RELEASE_REPOS: JSON.stringify({ 'xy-reader': '../../etc/passwd' }) }),
+    );
+    assert.equal(res.status, 502);
+    assert.deepEqual(json, { ok: false, error: 'internal_error' });
+    assert.equal(githubCalls.length, 0);
   });
 });

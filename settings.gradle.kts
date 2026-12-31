@@ -37,6 +37,7 @@ dependencyResolutionManagement {
 }
 rootProject.name = "XY-READER"
 include(":app")
+include(":external-source-api")
 
 // —— 可选外部源模块 ——
 // 主仓不含任何具体来源实现；若 local.properties 里配了 optionalSourcesDir（本机路径，不入库），

@@ -3,11 +3,11 @@ package com.xyreader.booksource
 import java.util.ServiceLoader
 
 /**
- * 可选外部源的 SPI（主仓只认这个接口）。
+ * 可选外部源的 SPI（位于 `:external-source-api` 模块，主仓只认这个接口）。
  *
  * 约定：
- * - **主仓不含任何具体来源的实现或站点名**；具体来源作为独立的 Gradle 模块编入（`settings.gradle.kts`
- *   里的 `optionalSourcesDir`，路径写在 local.properties，不入库）。
+ * - **主仓不含任何具体来源的实现或站点名**；具体来源作为独立的 Gradle 模块依赖 `:external-source-api`
+ *   编入（`settings.gradle.kts` 里的 `optionalSourcesDir`，路径写在 local.properties，不入库）。
  * - 模块通过 `META-INF/services/com.xyreader.booksource.ExternalSourceProvider` 注册自身，
  *   应用启动时用 [ExternalSourceRegistry] 发现；没有模块时列表为空，一切照常。
  * - 这里只暴露「搜索」这一件事：详情/下载由来源对象自己给出可打开的地址，应用不代存凭据。

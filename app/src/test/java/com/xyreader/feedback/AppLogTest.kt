@@ -56,4 +56,22 @@ class AppLogTest {
         assertTrue(all.contains("E/AppLogTest: 打开失败"))
         assertTrue(all.contains("java.lang.IllegalStateException: root cause"))
     }
+
+    @Test fun duplicateUncaughtExceptionIsLoggedOnce() {
+        val thread = Thread("crash-test")
+        val sameThrowable = IllegalStateException("first crash")
+        val distinctThrowable = IllegalStateException("second crash")
+        var previousCalls = 0
+        val previous = Thread.UncaughtExceptionHandler { _, _ -> previousCalls++ }
+
+        AppLog.handleUncaughtException(thread, sameThrowable, previous)
+        AppLog.handleUncaughtException(thread, sameThrowable, previous)
+        AppLog.handleUncaughtException(thread, distinctThrowable, previous)
+
+        val crashHeaders = AppLog.readAll()
+            .lineSequence()
+            .count { it.contains("E/Crash: 未捕获异常") }
+        assertEquals(2, crashHeaders)
+        assertEquals(3, previousCalls)
+    }
 }

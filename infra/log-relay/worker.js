@@ -11,15 +11,18 @@
  *     请求体 {"app","version","platform","note","log"}
  *     成功   200 {"ok":true,"id":"yyyyMMdd-HHmmss-xxxx"}
  *     失败   4xx/5xx {"ok":false,"error":"<错误码>"}
+ *   GET /latest?app=xy-reader
+ *     转发公开仓库的 GitHub Releases 最新正式版元数据（仅白名单字段，缓存 300s，不带 GITHUB_TOKEN）
  *   OPTIONS *      CORS 预检，204
  *
  * 错误码：invalid_json / invalid_app / invalid_version / invalid_platform / invalid_log /
  *         note_too_long / not_found / log_too_large / rate_limited / daily_quota_exceeded /
- *         github_upload_failed / internal_error
+ *         github_upload_failed / github_release_fetch_failed / internal_error
  *
  * 环境（见 wrangler.toml）：
  *   GITHUB_TOKEN    secret，fine-grained PAT，只授权日志仓库的 Contents + Issues 读写
  *   APPS            var，应用标识 → "owner/repo" 的 JSON 映射
+ *   RELEASE_REPOS   var，可选，应用标识 → 公开代码仓库 "owner/repo" 的 JSON 映射（供 GET /latest）
  *   UPLOAD_LIMITER  可选，Workers Rate Limiting 绑定：按来访 IP 限流（未绑定则不限流）
  *   QUOTA + DAILY_QUOTA  可选，KV 绑定 + 每日全局上限（二者都配置才启用）
  */
@@ -44,10 +47,11 @@ const ISSUE_TAIL_LINES = 200;
 const GITHUB_API = 'https://api.github.com';
 const GITHUB_API_VERSION = '2022-11-28';
 const USER_AGENT = 'xy-reader-log-relay';
+const RELEASE_CACHE_SECONDS = 300;
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
   'Access-Control-Max-Age': '86400',
 };
@@ -66,12 +70,15 @@ export default {
   },
 };
 
-async function handle(request, env, _ctx) {
+async function handle(request, env, ctx) {
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
   const url = new URL(request.url);
+  if (request.method === 'GET' && url.pathname === '/latest') {
+    return handleLatestRelease(request, env, url, ctx);
+  }
   if (request.method !== 'POST' || url.pathname !== '/upload') {
     return jsonResponse(404, { ok: false, error: 'not_found' });
   }
@@ -155,6 +162,82 @@ async function handle(request, env, _ctx) {
   return jsonResponse(200, { ok: true, id });
 }
 
+async function handleLatestRelease(_request, env, url, ctx) {
+  const releaseRepos = parseJsonObject(env.RELEASE_REPOS, 'RELEASE_REPOS');
+  if (Object.keys(releaseRepos).length === 0) {
+    return jsonResponse(404, { ok: false, error: 'not_found' });
+  }
+  const app = url.searchParams.get('app') || 'xy-reader';
+  if (!Object.prototype.hasOwnProperty.call(releaseRepos, app)) {
+    return jsonResponse(400, { ok: false, error: 'invalid_app' });
+  }
+  const repo = releaseRepos[app];
+  if (typeof repo !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    throw new Error(`RELEASE_REPOS 中 ${app} 的仓库配置无效`);
+  }
+
+  const cache = typeof caches !== 'undefined' && caches ? caches.default : null;
+  const cacheKey = new Request(`${url.origin}${url.pathname}?app=${encodeURIComponent(app)}`, { method: 'GET' });
+  if (cache) {
+    const cached = await cache.match(cacheKey);
+    if (cached) return cached;
+  }
+
+  let data;
+  try {
+    const res = await fetch(`${GITHUB_API}/repos/${repo}/releases/latest`, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': GITHUB_API_VERSION,
+        'User-Agent': USER_AGENT,
+      },
+      cf: { cacheTtl: RELEASE_CACHE_SECONDS, cacheEverything: true },
+    });
+    if (!res.ok) {
+      console.error(`[log-relay] 获取最新 release 失败 HTTP ${res.status}`, await briefBody(res));
+      return jsonResponse(502, { ok: false, error: 'github_release_fetch_failed' });
+    }
+    data = await res.json();
+  } catch (err) {
+    console.error('[log-relay] 获取最新 release 异常', String(err));
+    return jsonResponse(502, { ok: false, error: 'github_release_fetch_failed' });
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return jsonResponse(502, { ok: false, error: 'github_release_fetch_failed' });
+  }
+
+  const body = {
+    tag_name: data.tag_name ?? '',
+    name: data.name ?? '',
+    prerelease: Boolean(data.prerelease),
+    draft: Boolean(data.draft),
+    body: typeof data.body === 'string' ? data.body : '',
+    html_url: data.html_url ?? '',
+    assets: Array.isArray(data.assets)
+      ? data.assets
+          .filter((a) => a && typeof a === 'object')
+          .map((a) => ({
+            name: typeof a.name === 'string' ? a.name : '',
+            browser_download_url: typeof a.browser_download_url === 'string' ? a.browser_download_url : '',
+            size: typeof a.size === 'number' ? a.size : 0,
+          }))
+      : [],
+  };
+  const response = new Response(JSON.stringify(body), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': `public, max-age=${RELEASE_CACHE_SECONDS}`,
+      ...CORS_HEADERS,
+    },
+  });
+  if (cache && ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(cache.put(cacheKey, response.clone()));
+  }
+  return response;
+}
+
 // ───────────────────────────── 响应 / 工具 ─────────────────────────────
 
 function jsonResponse(status, body) {
@@ -176,15 +259,19 @@ function isNonEmptyString(v) {
   return typeof v === 'string' && v.trim() !== '';
 }
 
-/** 解析 env.APPS；缺失或格式错误按「没有任何应用」处理（请求会得到 invalid_app） */
-function parseApps(env) {
+function parseJsonObject(raw, label) {
   try {
-    const parsed = JSON.parse(env.APPS || '{}');
+    const parsed = JSON.parse(raw || '{}');
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
   } catch (err) {
-    console.error('[log-relay] APPS 不是合法 JSON：', String(err));
+    console.error(`[log-relay] ${label} 不是合法 JSON：`, String(err));
   }
   return {};
+}
+
+/** 解析 env.APPS；缺失或格式错误按「没有任何应用」处理（请求会得到 invalid_app） */
+function parseApps(env) {
+  return parseJsonObject(env.APPS, 'APPS');
 }
 
 /**
@@ -451,7 +538,7 @@ const RE_SCHEME = new RegExp(String.raw`(?<![A-Za-z0-9_])(bearer|basic)([ \t]+)[
  */
 const MAX_ESCAPES_IN_VALUE = 64;
 const RE_KEY_VALUE = new RegExp(
-  String.raw`(password|passwd|pwd|token|secret|api[_-]?key|authorization|cookie)` +
+  String.raw`(password|passwd|pwd|token|secret|api[_-]?key|user[_-]?key|authorization|cookie)` +
     String.raw`(\\?["']?[ \t]*[:=][ \t]*)` +
     String.raw`(\\"[^\\\r\n]*(?:\\[^"\r\n][^\\\r\n]*){0,${MAX_ESCAPES_IN_VALUE}}(?:\\"|[^\r\n]*)` +
     String.raw`|"[^"\\\r\n]*(?:\\[^\r\n][^"\\\r\n]*){0,${MAX_ESCAPES_IN_VALUE}}[^"\r\n]*"?` +
